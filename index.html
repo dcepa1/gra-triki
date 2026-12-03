@@ -7,16 +7,18 @@
   <style>
     body { margin: 0; background: #111; color: #fff; font-family: sans-serif; text-align: center; overflow: hidden; }
     #ui { position: absolute; top: 10px; left: 10px; right: 10px; z-index: 10; }
-    button { padding: 10px 18px; font-size: 15px; background: #00c853; color: #fff; border: none; border-radius: 8px; margin: 2px; }
+    button { padding: 10px 16px; font-size: 14px; background: #00c853; color: #fff; border: none; border-radius: 8px; margin: 2px; }
     button.secondary { background: #2979ff; }
-    #debug { font-family: monospace; font-size: 12px; color: #ddd; margin-top: 8px; background: rgba(0,0,0,0.6); padding: 6px; border-radius: 6px; word-break: break-all; }
+    button.warn { background: #ff6d00; }
+    #debug { font-family: monospace; font-size: 12px; color: #ddd; margin-top: 8px; background: rgba(0,0,0,0.65); padding: 6px; border-radius: 6px; word-break: break-all; }
     canvas { display: block; margin: 0 auto; background: #1e1e1e; }
   </style>
 </head>
 <body>
   <div id="ui">
-    <button id="connectBtn">Połącz z kapslem Triki</button>
-    <button id="sendCmdBtn" class="secondary">Wyślij komendę (01)</button>
+    <button id="connectBtn">Połącz z kapslem</button>
+    <button id="wakeBtn" class="secondary">Wybudź IMU</button>
+    <button id="ledBtn" class="warn">LED 01</button>
     <div id="debug">Status: Rozłączono</div>
   </div>
   <canvas id="gameCanvas"></canvas>
@@ -32,71 +34,102 @@
     let target = { x: Math.random() * (canvas.width - 40) + 20, y: Math.random() * (canvas.height - 40) + 20, radius: 15 };
     let score = 0;
 
-    // Dokładne UUID z nRF Connect dla kapsla Triki
     const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
     const RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // WRITE
     const TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // NOTIFY
+    const LED_CHAR_UUID = '6e400004-b5a3-f393-e0a9-e50e24dcca9e'; // LED READ/WRITE
 
-    let rxCharacteristic = null;
+    const WAKE_CMD = new Uint8Array([0x20, 0x10, 0x00, 0xD0, 0x07, 0x34, 0x00, 0x03]);
+    const SLEEP_CMD = new Uint8Array([0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+    let rxChar = null;
+    let ledChar = null;
+    let ledState = false;
+
+    async function writeBle(char, bytes) {
+      if (!char) throw new Error('Brak charakterystyki');
+      if (char.writeValueWithoutResponse) {
+        await char.writeValueWithoutResponse(bytes);
+      } else {
+        await char.writeValue(bytes);
+      }
+    }
 
     document.getElementById('connectBtn').addEventListener('click', async () => {
       try {
-        debug.innerText = 'Szukanie urządzeń BLE...';
+        debug.innerText = 'Skanowanie BLE...';
         const device = await navigator.bluetooth.requestDevice({
           acceptAllDevices: true,
           optionalServices: [SERVICE_UUID]
         });
 
-        debug.innerText = 'Łączenie z ' + (device.name || 'urządzeniem') + '...';
+        debug.innerText = 'Łączenie z ' + (device.name || 'TRIKI') + '...';
         const server = await device.gatt.connect();
         const service = await server.getPrimaryService(SERVICE_UUID);
 
-        rxCharacteristic = await service.getCharacteristic(RX_CHAR_UUID);
-        const txCharacteristic = await service.getCharacteristic(TX_CHAR_UUID);
+        rxChar = await service.getCharacteristic(RX_CHAR_UUID);
+        const txChar = await service.getCharacteristic(TX_CHAR_UUID);
+        try {
+          ledChar = await service.getCharacteristic(LED_CHAR_UUID);
+        } catch (_) {
+          ledChar = null;
+        }
 
-        await txCharacteristic.startNotifications();
-        txCharacteristic.addEventListener('characteristicvaluechanged', handleSensorData);
+        await txChar.startNotifications();
+        txChar.addEventListener('characteristicvaluechanged', handleSensorData);
 
-        debug.innerText = 'Połączono z ' + (device.name || 'kapslem') + '! Poruszaj kapslem.';
-      } catch (error) {
-        debug.innerText = 'Błąd: ' + error;
+        await writeBle(rxChar, WAKE_CMD);
+        debug.innerText = 'Połączono i wysłano komendę wybudzenia IMU! Rusz kapslem.';
+      } catch (err) {
+        debug.innerText = 'Błąd: ' + err;
       }
     });
 
-    // Opcjonalny przycisk testowy do wysłania bajtu 0x01 na RX jeśli kapsel wymaga startu
-    document.getElementById('sendCmdBtn').addEventListener('click', async () => {
-      if (!rxCharacteristic) {
-        debug.innerText = 'Najpierw połącz się z kapslem.';
-        return;
-      }
+    document.getElementById('wakeBtn').addEventListener('click', async () => {
       try {
-        const data = new Uint8Array([0x01]);
-        if (rxCharacteristic.writeValueWithoutResponse) {
-          await rxCharacteristic.writeValueWithoutResponse(data);
-        } else {
-          await rxCharacteristic.writeValue(data);
-        }
-        debug.innerText = 'Wysłano bajt: 01';
+        await writeBle(rxChar, WAKE_CMD);
+        debug.innerText = 'Wysłano komendę wybudzenia IMU.';
       } catch (err) {
-        debug.innerText = 'Błąd zapisu: ' + err;
+        debug.innerText = 'Błąd wybudzenia: ' + err;
+      }
+    });
+
+    document.getElementById('ledBtn').addEventListener('click', async () => {
+      try {
+        ledState = !ledState;
+        await writeBle(ledChar || rxChar, new Uint8Array([ledState ? 0x01 : 0x00]));
+        debug.innerText = 'LED: ' + (ledState ? '01 (ON)' : '00 (OFF)');
+      } catch (err) {
+        debug.innerText = 'Błąd LED: ' + err;
       }
     });
 
     function handleSensorData(event) {
-      const value = event.target.value;
+      const v = event.target.value;
       const hex = [];
-      for (let i = 0; i < value.byteLength; i++) {
-        hex.push(value.getUint8(i).toString(16).padStart(2, '0'));
+      for (let i = 0; i < v.byteLength; i++) {
+        hex.push(v.getUint8(i).toString(16).padStart(2, '0'));
       }
 
-      debug.innerText = `Len=${value.byteLength} | HEX: ${hex.join(' ')}`;
+      if (v.byteLength >= 14 && v.getUint8(0) === 0x22) {
+        const ax = v.getInt16(2, true);
+        const ay = v.getInt16(4, true);
+        const az = v.getInt16(6, true);
+        const gx = v.getInt16(8, true);
+        const gy = v.getInt16(10, true);
+        const gz = v.getInt16(12, true);
 
-      // Wstępne mapowanie na podstawie pierwszych bajtów (do kalibracji po podglądzie HEX)
-      if (value.byteLength >= 4) {
-        const dx = value.getInt8(1);
-        const dy = value.getInt8(2);
-        player.vx = dx / 15;
-        player.vy = dy / 15;
+        // Sterowanie prędkością kulki przechyłem akcelerometru (martwa strefa na drobny szum)
+        const deadzone = 600;
+        const normX = Math.abs(ax) > deadzone ? ax : 0;
+        const normY = Math.abs(ay) > deadzone ? ay : 0;
+
+        player.vx = normX / 3000;
+        player.vy = -normY / 3000;
+
+        debug.innerText = `ACC(${ax},${ay},${az}) GYR(${gx},${gy},${gz}) | ${hex.join(' ')}`;
+      } else {
+        debug.innerText = `Len=${v.byteLength} | HEX: ${hex.join(' ')}`;
       }
     }
 
