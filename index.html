@@ -2,52 +2,141 @@
 <html lang="pl">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Triki BLE Game</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Triki Labirynt BLE</title>
   <style>
-    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; text-align: center; overflow: hidden; }
-    #ui { position: absolute; top: 10px; left: 10px; right: 10px; z-index: 10; }
-    button { padding: 10px 16px; font-size: 14px; background: #00c853; color: #fff; border: none; border-radius: 8px; margin: 2px; }
-    button.secondary { background: #2979ff; }
-    button.warn { background: #ff6d00; }
-    #debug { font-family: monospace; font-size: 12px; color: #ddd; margin-top: 8px; background: rgba(0,0,0,0.65); padding: 6px; border-radius: 6px; word-break: break-all; }
-    canvas { display: block; margin: 0 auto; background: #1e1e1e; }
+    * { box-sizing: border-box; user-select: none; }
+    body {
+      margin: 0;
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    #topBar {
+      padding: 8px 10px;
+      background: #161b22;
+      border-bottom: 1px solid #30363d;
+      z-index: 10;
+    }
+    .btnRow {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+    }
+    button {
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      cursor: pointer;
+    }
+    #connectBtn { background: #238636; }
+    #calBtn { background: #1f6feb; }
+    #axisBtn { background: #8957e5; }
+    #newMazeBtn { background: #da3633; }
+    #hud {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-top: 6px;
+      padding: 0 4px;
+      color: #8b949e;
+    }
+    #hud b { color: #58a6ff; }
+    #debug {
+      font-family: monospace;
+      font-size: 11px;
+      color: #7d8590;
+      margin-top: 4px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #gameWrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px;
+    }
+    canvas {
+      background: #161b22;
+      border: 2px solid #30363d;
+      border-radius: 12px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    }
   </style>
 </head>
 <body>
-  <div id="ui">
-    <button id="connectBtn">Połącz z kapslem</button>
-    <button id="wakeBtn" class="secondary">Wybudź IMU</button>
-    <button id="ledBtn" class="warn">LED 01</button>
-    <div id="debug">Status: Rozłączono</div>
+  <div id="topBar">
+    <div class="btnRow">
+      <button id="connectBtn">Połącz TRIKI</button>
+      <button id="calBtn">Kalibruj 0</button>
+      <button id="axisBtn">Osie: Tryb 1</button>
+      <button id="newMazeBtn">Nowy</button>
+    </div>
+    <div id="hud">
+      <span>Poziom: <b id="lvlTxt">1</b></span>
+      <span>Czas: <b id="timeTxt">0.0s</b></span>
+      <span>Rekord: <b id="bestTxt">-</b></span>
+    </div>
+    <div id="debug">Status: Rozłączono (możesz też testować dotykiem)</div>
   </div>
-  <canvas id="gameCanvas"></canvas>
+
+  <div id="gameWrap">
+    <canvas id="mazeCanvas"></canvas>
+  </div>
 
   <script>
-    const canvas = document.getElementById('gameCanvas');
+    const canvas = document.getElementById('mazeCanvas');
     const ctx = canvas.getContext('2d');
     const debug = document.getElementById('debug');
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    const lvlTxt = document.getElementById('lvlTxt');
+    const timeTxt = document.getElementById('timeTxt');
+    const bestTxt = document.getElementById('bestTxt');
 
-    let player = { x: canvas.width / 2, y: canvas.height / 2, radius: 20, vx: 0, vy: 0 };
-    let target = { x: Math.random() * (canvas.width - 40) + 20, y: Math.random() * (canvas.height - 40) + 20, radius: 15 };
-    let score = 0;
-
+    // BLE UUID kapsla TRIKI
     const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
-    const RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // WRITE
-    const TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // NOTIFY
-    const LED_CHAR_UUID = '6e400004-b5a3-f393-e0a9-e50e24dcca9e'; // LED READ/WRITE
-
+    const RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+    const TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+    const LED_CHAR_UUID = '6e400004-b5a3-f393-e0a9-e50e24dcca9e';
     const WAKE_CMD = new Uint8Array([0x20, 0x10, 0x00, 0xD0, 0x07, 0x34, 0x00, 0x03]);
-    const SLEEP_CMD = new Uint8Array([0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
 
     let rxChar = null;
     let ledChar = null;
-    let ledState = false;
+
+    // Surowe i skalibrowane dane IMU
+    let rawAx = 0, rawAy = 0;
+    let zeroAx = 0, zeroAy = 0;
+    let smoothX = 0, smoothY = 0;
+    let axisMode = 0; // 4 kombinacje orientacji kapsla w dłoni
+
+    // Stan gry i labiryntu
+    let level = 1;
+    let cols = 9;
+    let rows = 13;
+    let cellSize = 30;
+    let grid = [];
+    let startTime = performance.now();
+    let bestTimes = {};
+
+    let ball = { x: 0, y: 0, vx: 0, vy: 0, r: 8 };
+    let goal = { c: 0, r: 0 };
+    let trail = [];
+
+    // Tryb awaryjny dotyku (gdybyś chciał przetestować labirynt przed połączeniem)
+    let touchTarget = null;
 
     async function writeBle(char, bytes) {
-      if (!char) throw new Error('Brak charakterystyki');
+      if (!char) return;
       if (char.writeValueWithoutResponse) {
         await char.writeValueWithoutResponse(bytes);
       } else {
@@ -55,9 +144,18 @@
       }
     }
 
+    async function blinkLed() {
+      const target = ledChar || rxChar;
+      if (!target) return;
+      try {
+        await writeBle(target, new Uint8Array([0x01]));
+        setTimeout(() => writeBle(target, new Uint8Array([0x00])).catch(() => {}), 250);
+      } catch (_) {}
+    }
+
     document.getElementById('connectBtn').addEventListener('click', async () => {
       try {
-        debug.innerText = 'Skanowanie BLE...';
+        debug.innerText = 'Szukanie kapsla TRIKI...';
         const device = await navigator.bluetooth.requestDevice({
           acceptAllDevices: true,
           optionalServices: [SERVICE_UUID]
@@ -69,103 +167,310 @@
 
         rxChar = await service.getCharacteristic(RX_CHAR_UUID);
         const txChar = await service.getCharacteristic(TX_CHAR_UUID);
-        try {
-          ledChar = await service.getCharacteristic(LED_CHAR_UUID);
-        } catch (_) {
-          ledChar = null;
-        }
+        try { ledChar = await service.getCharacteristic(LED_CHAR_UUID); } catch (_) { ledChar = null; }
 
         await txChar.startNotifications();
-        txChar.addEventListener('characteristicvaluechanged', handleSensorData);
-
+        txChar.addEventListener('characteristicvaluechanged', onSensorData);
         await writeBle(rxChar, WAKE_CMD);
-        debug.innerText = 'Połączono i wysłano komendę wybudzenia IMU! Rusz kapslem.';
+
+        // Automatyczna kalibracja po krótkiej chwili od wybudzenia
+        setTimeout(() => {
+          zeroAx = rawAx;
+          zeroAy = rawAy;
+        }, 300);
+
+        debug.innerText = 'Połączono z ' + (device.name || 'TRIKI') + '! Przechylaj kapsel.';
       } catch (err) {
-        debug.innerText = 'Błąd: ' + err;
+        debug.innerText = 'Błąd BLE: ' + err.message;
       }
     });
 
-    document.getElementById('wakeBtn').addEventListener('click', async () => {
-      try {
-        await writeBle(rxChar, WAKE_CMD);
-        debug.innerText = 'Wysłano komendę wybudzenia IMU.';
-      } catch (err) {
-        debug.innerText = 'Błąd wybudzenia: ' + err;
-      }
+    document.getElementById('calBtn').addEventListener('click', () => {
+      zeroAx = rawAx;
+      zeroAy = rawAy;
+      ball.vx = 0;
+      ball.vy = 0;
+      debug.innerText = `Skalibrowano zero: (${zeroAx}, ${zeroAy})`;
     });
 
-    document.getElementById('ledBtn').addEventListener('click', async () => {
-      try {
-        ledState = !ledState;
-        await writeBle(ledChar || rxChar, new Uint8Array([ledState ? 0x01 : 0x00]));
-        debug.innerText = 'LED: ' + (ledState ? '01 (ON)' : '00 (OFF)');
-      } catch (err) {
-        debug.innerText = 'Błąd LED: ' + err;
-      }
+    document.getElementById('axisBtn').addEventListener('click', (e) => {
+      axisMode = (axisMode + 1) % 4;
+      e.target.innerText = `Osie: Tryb ${axisMode + 1}`;
     });
 
-    function handleSensorData(event) {
+    document.getElementById('newMazeBtn').addEventListener('click', () => {
+      initLevel(level);
+    });
+
+    function onSensorData(event) {
       const v = event.target.value;
-      const hex = [];
-      for (let i = 0; i < v.byteLength; i++) {
-        hex.push(v.getUint8(i).toString(16).padStart(2, '0'));
+      if (v.byteLength >= 14 && v.getUint8(0) === 0x22) {
+        rawAx = v.getInt16(2, true);
+        rawAy = v.getInt16(4, true);
+
+        let dx = rawAx - zeroAx;
+        let dy = rawAy - zeroAy;
+
+        // 4 tryby orientacji kapsla
+        let mx = dx, my = -dy;
+        if (axisMode === 1) { mx = -dx; my = dy; }
+        else if (axisMode === 2) { mx = dy; my = dx; }
+        else if (axisMode === 3) { mx = -dy; my = -dx; }
+
+        // Martwa strefa i wygładzanie drgań
+        const deadzone = 550;
+        mx = Math.abs(mx) > deadzone ? mx : 0;
+        my = Math.abs(my) > deadzone ? my : 0;
+
+        smoothX = smoothX * 0.7 + mx * 0.3;
+        smoothY = smoothY * 0.7 + my * 0.3;
+
+        debug.innerText = `ACC X:${dx} Y:${dy} | Sterowanie: ${Math.round(smoothX)}, ${Math.round(smoothY)}`;
+      }
+    }
+
+    // Obsługa dotyku jako zapasowe sterowanie
+    canvas.addEventListener('touchstart', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      touchTarget = {
+        x: e.touches[0].clientX - rect.left,
+        y: e.touches[0].clientY - rect.top
+      };
+    });
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      touchTarget = {
+        x: e.touches[0].clientX - rect.left,
+        y: e.touches[0].clientY - rect.top
+      };
+    }, { passive: false });
+    canvas.addEventListener('touchend', () => { touchTarget = null; });
+
+    // Generator labiryntu (Recursive Backtracker)
+    function generateMaze(cCount, rCount) {
+      const cells = [];
+      for (let r = 0; r < rCount; r++) {
+        const row = [];
+        for (let c = 0; c < cCount; c++) {
+          row.push({ c, r, visited: false, walls: [true, true, true, true] }); // góra, prawo, dół, lewo
+        }
+        cells.push(row);
       }
 
-      if (v.byteLength >= 14 && v.getUint8(0) === 0x22) {
-        const ax = v.getInt16(2, true);
-        const ay = v.getInt16(4, true);
-        const az = v.getInt16(6, true);
-        const gx = v.getInt16(8, true);
-        const gy = v.getInt16(10, true);
-        const gz = v.getInt16(12, true);
+      const stack = [];
+      let current = cells[0][0];
+      current.visited = true;
 
-        // Sterowanie prędkością kulki przechyłem akcelerometru (martwa strefa na drobny szum)
-        const deadzone = 600;
-        const normX = Math.abs(ax) > deadzone ? ax : 0;
-        const normY = Math.abs(ay) > deadzone ? ay : 0;
+      while (true) {
+        const neighbors = [];
+        const { c, r } = current;
+        if (r > 0 && !cells[r - 1][c].visited) neighbors.push({ cell: cells[r - 1][c], dir: 0 });
+        if (c < cCount - 1 && !cells[r][c + 1].visited) neighbors.push({ cell: cells[r][c + 1], dir: 1 });
+        if (r < rCount - 1 && !cells[r + 1][c].visited) neighbors.push({ cell: cells[r + 1][c], dir: 2 });
+        if (c > 0 && !cells[r][c - 1].visited) neighbors.push({ cell: cells[r][c - 1], dir: 3 });
 
-        player.vx = normX / 3000;
-        player.vy = -normY / 3000;
+        if (neighbors.length > 0) {
+          const nextObj = neighbors[Math.floor(Math.random() * neighbors.length)];
+          const next = nextObj.cell;
+          stack.push(current);
 
-        debug.innerText = `ACC(${ax},${ay},${az}) GYR(${gx},${gy},${gz}) | ${hex.join(' ')}`;
-      } else {
-        debug.innerText = `Len=${v.byteLength} | HEX: ${hex.join(' ')}`;
+          // Usuń ścianę między current a next
+          current.walls[nextObj.dir] = false;
+          next.walls[(nextObj.dir + 2) % 4] = false;
+
+          next.visited = true;
+          current = next;
+        } else if (stack.length > 0) {
+          current = stack.pop();
+        } else {
+          break;
+        }
+      }
+      return cells;
+    }
+
+    function initLevel(lvl) {
+      level = lvl;
+      lvlTxt.innerText = level;
+      bestTxt.innerText = bestTimes[level] ? bestTimes[level].toFixed(1) + 's' : '-';
+
+      // Stopniowe zwiększanie gęstości labiryntu co poziom
+      const step = Math.min(lvl - 1, 6);
+      cols = 7 + step * 2;
+      rows = 11 + step * 2;
+
+      const wrap = document.getElementById('gameWrap');
+      const maxW = wrap.clientWidth - 16;
+      const maxH = wrap.clientHeight - 16;
+      cellSize = Math.floor(Math.min(maxW / cols, maxH / rows));
+
+      canvas.width = cols * cellSize;
+      canvas.height = rows * cellSize;
+
+      grid = generateMaze(cols, rows);
+      ball.r = Math.max(5, Math.floor(cellSize * 0.28));
+      ball.x = cellSize * 0.5;
+      ball.y = cellSize * 0.5;
+      ball.vx = 0;
+      ball.vy = 0;
+      trail = [];
+
+      goal = { c: cols - 1, r: rows - 1 };
+      startTime = performance.now();
+    }
+
+    function resolveWallCollisions() {
+      const c = Math.floor(ball.x / cellSize);
+      const r = Math.floor(ball.y / cellSize);
+      if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+
+      const cell = grid[r][c];
+      const left = c * cellSize;
+      const right = left + cellSize;
+      const top = r * cellSize;
+      const bottom = top + cellSize;
+
+      // Kolizje ze ścianami bieżącej komórki
+      if (cell.walls[0] && ball.y - ball.r < top) {
+        ball.y = top + ball.r;
+        if (ball.vy < 0) ball.vy *= -0.25;
+      }
+      if (cell.walls[2] && ball.y + ball.r > bottom) {
+        ball.y = bottom - ball.r;
+        if (ball.vy > 0) ball.vy *= -0.25;
+      }
+      if (cell.walls[3] && ball.x - ball.r < left) {
+        ball.x = left + ball.r;
+        if (ball.vx < 0) ball.vx *= -0.25;
+      }
+      if (cell.walls[1] && ball.x + ball.r > right) {
+        ball.x = right - ball.r;
+        if (ball.vx > 0) ball.vx *= -0.25;
+      }
+
+      // Ochrona narożników słupków między ścianami
+      const corners = [
+        { x: left, y: top },
+        { x: right, y: top },
+        { x: left, y: bottom },
+        { x: right, y: bottom }
+      ];
+      for (const corner of corners) {
+        const dx = ball.x - corner.x;
+        const dy = ball.y - corner.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < ball.r) {
+          const overlap = ball.r - dist;
+          ball.x += (dx / dist) * overlap;
+          ball.y += (dy / dist) * overlap;
+        }
       }
     }
 
     function update() {
-      player.x += player.vx;
-      player.y += player.vy;
+      const elapsed = (performance.now() - startTime) / 1000;
+      timeTxt.innerText = elapsed.toFixed(1) + 's';
 
-      if (player.x < player.radius) { player.x = player.radius; player.vx *= -0.5; }
-      if (player.x > canvas.width - player.radius) { player.x = canvas.width - player.radius; player.vx *= -0.5; }
-      if (player.y < player.radius) { player.y = player.radius; player.vy *= -0.5; }
-      if (player.y > canvas.height - player.radius) { player.y = canvas.height - player.radius; player.vy *= -0.5; }
+      // Przyspieszenie z kapsla lub dotyku
+      let ax = smoothX / 16000;
+      let ay = smoothY / 16000;
 
-      const dist = Math.hypot(player.x - target.x, player.y - target.y);
-      if (dist < player.radius + target.radius) {
-        score++;
-        target.x = Math.random() * (canvas.width - 40) + 20;
-        target.y = Math.random() * (canvas.height - 40) + 20;
+      if (touchTarget) {
+        ax = (touchTarget.x - ball.x) * 0.015;
+        ay = (touchTarget.y - ball.y) * 0.015;
+      }
+
+      ball.vx = (ball.vx + ax) * 0.88;
+      ball.vy = (ball.vy + ay) * 0.88;
+
+      // Ograniczenie maksymalnej prędkości, żeby kulka nie przeskoczyła przez cienką ścianę
+      const maxSpeed = cellSize * 0.25;
+      const speed = Math.hypot(ball.vx, ball.vy);
+      if (speed > maxSpeed) {
+        ball.vx = (ball.vx / speed) * maxSpeed;
+        ball.vy = (ball.vy / speed) * maxSpeed;
+      }
+
+      // Podział ruchu na 2 podkroki dla 100% stabilnych kolizji
+      for (let step = 0; step < 2; step++) {
+        ball.x += ball.vx * 0.5;
+        ball.y += ball.vy * 0.5;
+        resolveWallCollisions();
+      }
+
+      // Ślad za kulką
+      if (Math.hypot(ball.vx, ball.vy) > 0.2) {
+        trail.push({ x: ball.x, y: ball.y });
+        if (trail.length > 25) trail.shift();
+      }
+
+      // Sprawdzenie mety
+      const goalX = (goal.c + 0.5) * cellSize;
+      const goalY = (goal.r + 0.5) * cellSize;
+      if (Math.hypot(ball.x - goalX, ball.y - goalY) < cellSize * 0.42) {
+        if (!bestTimes[level] || elapsed < bestTimes[level]) {
+          bestTimes[level] = elapsed;
+        }
+        blinkLed();
+        initLevel(level + 1);
       }
     }
 
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      ctx.beginPath();
-      ctx.arc(target.x, target.y, target.radius, 0, Math.PI * 2);
-      ctx.fillStyle = '#ff5252';
-      ctx.fill();
+      // Pole startu
+      ctx.fillStyle = 'rgba(56, 139, 253, 0.15)';
+      ctx.fillRect(2, 2, cellSize - 4, cellSize - 4);
 
+      // Meta (pulsujący cel)
+      const pulse = 0.32 + Math.sin(performance.now() / 200) * 0.06;
+      const gx = (goal.c + 0.5) * cellSize;
+      const gy = (goal.r + 0.5) * cellSize;
       ctx.beginPath();
-      ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
-      ctx.fillStyle = '#00e676';
+      ctx.arc(gx, gy, cellSize * pulse, 0, Math.PI * 2);
+      ctx.fillStyle = '#2ea043';
       ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#7ee787';
+      ctx.stroke();
 
-      ctx.fillStyle = '#fff';
-      ctx.font = '24px sans-serif';
-      ctx.fillText('Wynik: ' + score, 20, canvas.height - 20);
+      // Ściany labiryntu
+      ctx.strokeStyle = '#58a6ff';
+      ctx.lineWidth = Math.max(2, Math.floor(cellSize * 0.1));
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cell = grid[r][c];
+          const x = c * cellSize;
+          const y = r * cellSize;
+          if (cell.walls[0]) { ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y); }
+          if (cell.walls[1]) { ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize); }
+          if (cell.walls[2]) { ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize); }
+          if (cell.walls[3]) { ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize); }
+        }
+      }
+      ctx.stroke();
+
+      // Ślad za kulką
+      for (let i = 0; i < trail.length; i++) {
+        const alpha = (i / trail.length) * 0.35;
+        ctx.beginPath();
+        ctx.arc(trail[i].x, trail[i].y, ball.r * 0.6, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 166, 87, ${alpha})`;
+        ctx.fill();
+      }
+
+      // Kulka gracza
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffa657';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
 
       requestAnimationFrame(() => {
         update();
@@ -173,6 +478,8 @@
       });
     }
 
+    window.addEventListener('resize', () => initLevel(level));
+    initLevel(1);
     draw();
   </script>
 </body>
