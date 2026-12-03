@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Triki BLE Game</title>
+  <style>
+    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; text-align: center; overflow: hidden; }
+    #ui { position: absolute; top: 10px; left: 10px; right: 10px; z-index: 10; }
+    button { padding: 12px 24px; font-size: 16px; background: #00c853; color: #fff; border: none; border-radius: 8px; }
+    #debug { font-family: monospace; font-size: 12px; color: #aaa; margin-top: 8px; }
+    canvas { display: block; margin: 0 auto; background: #1e1e1e; }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <button id="connectBtn">Połącz z kapslem Triki</button>
+    <div id="debug">Status: Rozłączono</div>
+  </div>
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const debug = document.getElementById('debug');
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    // Pozycja i prędkość gracza
+    let player = { x: canvas.width / 2, y: canvas.height / 2, radius: 20, vx: 0, vy: 0 };
+    let target = { x: Math.random() * (canvas.width - 40) + 20, y: Math.random() * (canvas.height - 40) + 20, radius: 15 };
+    let score = 0;
+
+    // Wpisz UUID serwisu i charakterystyki z kapsla (możesz je sprawdzić w aplikacji nRF Connect)
+    const SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb'; // Przykładowe UUID - podmień na właściwe
+    const CHAR_UUID = '0000fff4-0000-1000-8000-00805f9b34fb';
+
+    document.getElementById('connectBtn').addEventListener('click', async () => {
+      try {
+        debug.innerText = 'Szukanie urządzenia...';
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [SERVICE_UUID]
+        });
+
+        debug.innerText = 'Łączenie z ' + device.name + '...';
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        const characteristic = await service.getCharacteristic(CHAR_UUID);
+
+        await characteristic.startNotifications();
+        characteristic.addEventListener('characteristicvaluechanged', handleSensorData);
+        debug.innerText = 'Połączono! Ruszaj kapslem.';
+      } catch (error) {
+        debug.innerText = 'Błąd: ' + error;
+      }
+    });
+
+    function handleSensorData(event) {
+      const value = event.target.value; // DataView
+      // Wyświetlenie surowych bajtów w hex do kalibracji
+      let hex = [];
+      for (let i = 0; i < value.byteLength; i++) {
+        hex.push(value.getUint8(i).toString(16).padStart(2, '0'));
+      }
+      debug.innerText = `Bajty (${value.byteLength}): ${hex.join(' ')}`;
+
+      // Przykładowe dekodowanie osi X i Y (często Int16 Little Endian w bajtach 2-3 i 4-5)
+      if (value.byteLength >= 6) {
+        const rawX = value.getInt16(2, true);
+        const rawY = value.getInt16(4, true);
+
+        // Skalowanie czułości (dostosuj dzielnik w zależności od zakresu czujnika)
+        player.vx = rawX / 500;
+        player.vy = rawY / 500;
+      }
+    }
+
+    function update() {
+      player.x += player.vx;
+      player.y += player.vy;
+
+      // Odbicie od ścian
+      if (player.x < player.radius) { player.x = player.radius; player.vx *= -0.5; }
+      if (player.x > canvas.width - player.radius) { player.x = canvas.width - player.radius; player.vx *= -0.5; }
+      if (player.y < player.radius) { player.y = player.radius; player.vy *= -0.5; }
+      if (player.y > canvas.height - player.radius) { player.y = canvas.height - player.radius; player.vy *= -0.5; }
+
+      // Kolizja z celem
+      const dist = Math.hypot(player.x - target.x, player.y - target.y);
+      if (dist < player.radius + target.radius) {
+        score++;
+        target.x = Math.random() * (canvas.width - 40) + 20;
+        target.y = Math.random() * (canvas.height - 40) + 20;
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Cel
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, target.radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#ff5252';
+      ctx.fill();
+
+      // Gracz
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#00e676';
+      ctx.fill();
+
+      // Wynik
+      ctx.fillStyle = '#fff';
+      ctx.font = '24px sans-serif';
+      ctx.fillText('Wynik: ' + score, 20, canvas.height - 20);
+
+      requestAnimationFrame(() => {
+        update();
+        draw();
+      });
+    }
+
+    draw();
+  </script>
+</body>
+</html>
